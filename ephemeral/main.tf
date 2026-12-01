@@ -8,15 +8,14 @@ terraform {
     }
   }
 
-  # Per-MR meta state: the CI workflow runs
-  #   terraform workspace select meta-mr{N} || terraform workspace new meta-mr{N}
-  # so each MR's ephemeral workspace records live in their own state,
-  # and concurrent MRs never fight over one state.
+  # Single meta-state workspace. Every MR that is active lives in
+  # active-environments.yaml; this config reconciles TFC workspaces
+  # against that list. Removing an entry destroys its workspaces.
   cloud {
     hostname     = "app.eu.terraform.io"
     organization = "kalyankumar316"
     workspaces {
-      tags = ["meta-ephemeral"]
+      name = "meta-ephemeral"
     }
   }
 }
@@ -31,64 +30,99 @@ data "tfe_project" "default" {
 }
 
 # ===========================================================================
+# THE LIST — single source of truth for active ephemeral environments
+# ===========================================================================
+# The MR workflow appends an entry when an MR opens and removes it when
+# the MR closes, then applies this config. TFC ends up matching the list.
+
+locals {
+  active = yamldecode(file("${path.module}/active-environments.yaml")).environments
+
+  # mr_number → entry
+  by_mr = { for e in local.active : e.mr_number => e }
+}
+
+# ===========================================================================
 # EPHEMERAL MR WORKSPACES (the meta-workspace showcase)
 #   Creates:  dev-mr{N}-layer1  +  dev-mr{N}-layer2
 #   Built on the shared dev-layer0 (injected as layer0_env = "dev")
-#   auto_destroy_at = now + ttl
 # ===========================================================================
 
-locals {
-  mr_env    = "dev-mr${var.mr_number}"
-  mr_layers = { for l in ["layer1", "layer2"] : l => "${local.mr_env}-${l}" }
-}
-
 resource "tfe_workspace" "mr" {
-  for_each = local.mr_layers
+  for_each = local.by_mr
 
-  name           = each.value
+  name           = "dev-mr${each.key}-layer1"
   organization   = var.tfc_org
   project_id     = data.tfe_project.default.id
-  description    = "Ephemeral ${each.key} for MR ${var.mr_number} (branch: ${var.mr_branch}) — ${var.ttl_hours}h TTL"
+  description    = "Ephemeral layer1 for MR ${each.key} (${each.value.branch} @ ${each.value.repo}) — ${var.ttl_hours}h TTL"
   auto_apply     = true
   execution_mode = "local"
 
-  # Native TFC auto-destroy (fires when remote execution is available;
-  # the MR-close workflow is the primary teardown path meanwhile)
-  auto_destroy_at = timeadd(timestamp(), "${var.ttl_hours}h")
+  auto_destroy_at = timeadd(each.value.created_at, "${var.ttl_hours}h")
 
-  tag_names = [each.key, "env:${local.mr_env}", "lifetime:${var.ttl_hours}h", "mr:${var.mr_number}"]
+  tag_names = ["layer1", "env:dev-mr${each.key}", "lifetime:${var.ttl_hours}h", "mr:${each.key}"]
 
   lifecycle {
     ignore_changes = [terraform_version]
   }
 }
 
+resource "tfe_workspace" "mr_layer2" {
+  for_each = local.by_mr
+
+  name           = "dev-mr${each.key}-layer2"
+  organization   = var.tfc_org
+  project_id     = data.tfe_project.default.id
+  description    = "Ephemeral layer2 for MR ${each.key} (${each.value.branch} @ ${each.value.repo}) — ${var.ttl_hours}h TTL"
+  auto_apply     = true
+  execution_mode = "local"
+
+  auto_destroy_at = timeadd(each.value.created_at, "${var.ttl_hours}h")
+
+  tag_names = ["layer2", "env:dev-mr${each.key}", "lifetime:${var.ttl_hours}h", "mr:${each.key}"]
+
+  lifecycle {
+    ignore_changes = [terraform_version]
+  }
+}
+
+# Identity variables injected into every ephemeral workspace
 resource "tfe_variable" "mr_env" {
-  for_each = tfe_workspace.mr
+  for_each = local.by_mr
 
   key          = "env"
-  value        = local.mr_env
+  value        = "dev-mr${each.key}"
   category     = "terraform"
-  workspace_id = each.value.id
+  workspace_id = tfe_workspace.mr[each.key].id
+  description  = "Ephemeral environment identity"
+}
+
+resource "tfe_variable" "mr_env_layer2" {
+  for_each = local.by_mr
+
+  key          = "env"
+  value        = "dev-mr${each.key}"
+  category     = "terraform"
+  workspace_id = tfe_workspace.mr_layer2[each.key].id
   description  = "Ephemeral environment identity"
 }
 
 resource "tfe_variable" "mr_layer0_env" {
-  for_each = tfe_workspace.mr
+  for_each = local.by_mr
 
   key          = "layer0_env"
   value        = "dev"
   category     = "terraform"
-  workspace_id = each.value.id
+  workspace_id = tfe_workspace.mr[each.key].id
   description  = "MR envs always build on the shared dev-layer0"
 }
 
-resource "tfe_variable" "mr_lifetime" {
-  for_each = tfe_workspace.mr
+resource "tfe_variable" "mr_layer0_env_layer2" {
+  for_each = local.by_mr
 
-  key          = "lifetime"
-  value        = "${var.ttl_hours}h"
+  key          = "layer0_env"
+  value        = "dev"
   category     = "terraform"
-  workspace_id = each.value.id
-  description  = "Ephemeral lifetime tag"
+  workspace_id = tfe_workspace.mr_layer2[each.key].id
+  description  = "MR envs always build on the shared dev-layer0"
 }

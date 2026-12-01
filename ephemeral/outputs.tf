@@ -1,12 +1,12 @@
-output "mr_workspaces" {
-  description = "Ephemeral workspace names created for this MR"
-  value       = [for v in tfe_workspace.mr : v.name]
+output "active_mrs" {
+  description = "MR numbers currently active (from the list)"
+  value       = [for e in local.active : e.mr_number]
 }
 
-output "layer1_workspace" {
-  value = "${local.mr_env}-layer1"
-}
-
-output "layer2_workspace" {
-  value = "${local.mr_env}-layer2"
+output "workspaces" {
+  description = "All ephemeral workspace names managed by this state"
+  value = concat(
+    [for k, v in tfe_workspace.mr : v.name],
+    [for k, v in tfe_workspace.mr_layer2 : v.name],
+  )
 }

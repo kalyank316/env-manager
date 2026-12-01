@@ -1,0 +1,5 @@
+# Active ephemeral environments — single source of truth.
+# The MR workflow appends/removes entries, then applies ephemeral/.
+# Removing an entry destroys that MR's TFC workspaces.
+
+environments: []
