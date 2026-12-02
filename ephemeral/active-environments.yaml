@@ -1,5 +1,1 @@
-environments:
-- mr_number: '1'
-  branch: feature/demo-1
-  repo: kalyank316/hello-service
-  created_at: '2026-12-02T05:17:32Z'
+environments: []
